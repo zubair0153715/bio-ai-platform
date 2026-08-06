@@ -6,3 +6,5 @@ py3Dmol
 plotly
 openpyxl
 reportlab
+ipywidgets
+ipython_genutils
