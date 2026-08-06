@@ -8,3 +8,4 @@ openpyxl
 reportlab
 ipywidgets
 ipython_genutils
+requests
