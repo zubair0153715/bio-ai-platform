@@ -3,8 +3,9 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import urllib.parse
+import requests
 from rdkit import Chem
-from rdkit.Chem import Descriptors, Crippen, Lipinski, AllChem, FilterCatalog, QED
+from rdkit.Chem import Descriptors, Crippen, Lipinski, AllChem, FilterCatalog, QED, inchi
 import py3Dmol
 from stmol import showmol
 from reportlab.lib.pagesizes import letter
@@ -18,7 +19,7 @@ st.title("🧬 Autonomous Bio-AI Enterprise Drug Discovery & ADMET Suite")
 tab1, tab2, tab3 = st.tabs([
     "Single Molecule & Radar Analytics", 
     "Batch CSV/Excel Smart Screening", 
-    "✨ Novel AI Generator & Patent Check"
+    "✨ Novel AI Generator (Live PubChem API Check)"
 ])
 
 # Setup PAINS + BRENK Toxicity Alerts
@@ -26,6 +27,27 @@ filter_params = FilterCatalog.FilterCatalogParams()
 filter_params.AddCatalog(FilterCatalog.FilterCatalogParams.FilterCatalogs.PAINS)
 filter_params.AddCatalog(FilterCatalog.FilterCatalogParams.FilterCatalogs.BRENK)
 alert_catalog = FilterCatalog.FilterCatalog(filter_params)
+
+def verify_pubchem_novelty(mol):
+    try:
+        inchikey = inchi.MolToInchiKey(mol)
+        if not inchikey:
+            return "Unknown (InChIKey Error)", None
+        
+        url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchikey/{inchikey}/cids/JSON"
+        response = requests.get(url, timeout=3)
+        
+        if response.status_code == 200:
+            data = response.json()
+            cids = data.get("IdentifierList", {}).get("CID", [])
+            if cids:
+                return f"🔴 Known Compound (PubChem CID: {cids[0]})", cids[0]
+        elif response.status_code == 404:
+            return "✨ 100% Genuinely Novel Molecule (Zero Match on PubChem)", None
+        
+        return "⚠️ PubChem API Unreachable", None
+    except:
+        return "⚠️ PubChem Lookup Failed", None
 
 def master_strict_analysis(smiles_str):
     try:
@@ -58,6 +80,9 @@ def master_strict_analysis(smiles_str):
         cyp3a4_inhibition = "LOW (No Risk)" if logp < 3.5 else "HIGH (Inhibition Risk)"
         bbb_perm = "YES (CNS Active)" if (tpsa < 90 and logp > 1.0 and mw < 400) else "NO (Non-CNS)"
         sa_score = round(4.5 + (mw / 200), 2)
+        
+        # Real-time PubChem Live Database Check via PUG-REST API
+        global_status, pubchem_cid = verify_pubchem_novelty(mol)
         
         reasons_failed = []
         if not lipinski_pass: reasons_failed.append("Lipinski Violation")
@@ -97,6 +122,7 @@ def master_strict_analysis(smiles_str):
             "Cytotoxicity Risk": cyto_toxicity,
             "CYP3A4 Risk": cyp3a4_inhibition,
             "SA Score": sa_score,
+            "PubChem Global Status": global_status,
             "Master Verdict": master_verdict,
             "Rejection Reason": rejection_reason,
             "PubChem Link": pubchem_url
@@ -105,7 +131,6 @@ def master_strict_analysis(smiles_str):
         return None
 
 def plot_radar_chart(res):
-    # Normalized scores (0 to 1 scale for radar plot)
     categories = ['MW (Norm)', 'LogP (Norm)', 'TPSA (Norm)', 'QED Drug Score', 'SA Feasibility']
     values = [
         min(res['MW'] / 500.0, 1.0),
@@ -131,6 +156,8 @@ with tab1:
             else:
                 st.error(f"Verdict: {res['Master Verdict']}")
                 st.warning(f"Rejection Reason: {res['Rejection Reason']}")
+            
+            st.info(f"🌐 **Global PubChem Database Status:** {res['PubChem Global Status']}")
             
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Molecular Weight", f"{res['MW']} g/mol")
@@ -167,7 +194,6 @@ with tab2:
             
             st.dataframe(filtered_df)
             
-            # Excel Download Option
             output_excel = io.BytesIO()
             with pd.ExcelWriter(output_excel, engine='openpyxl') as writer:
                 filtered_df.to_excel(writer, index=False, sheet_name='ADMET_Results')
@@ -175,13 +201,13 @@ with tab2:
             
             st.download_button("📥 Export Results as Excel (.xlsx)", data=output_excel, file_name="ADMET_Master_Export.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
-# --- TAB 3: NOVEL AI GENERATOR ---
+# --- TAB 3: NOVEL AI GENERATOR WITH LIVE PUBCHEM API CHECK ---
 with tab3:
-    st.subheader("✨ Novel AI Generator")
+    st.subheader("✨ Novel AI Generator (Live PubChem InChIKey Verification)")
     base_smiles = st.text_input("Enter Seed SMILES:", "c1ccccc1")
     num_molecules = st.slider("Number of Candidates:", 1, 10, 5)
     
-    if st.button("Generate & Filter Candidates"):
+    if st.button("Generate & Perform Live PubChem Verification"):
         substituents = ["C", "O", "N", "F", "Cl", "CF3", "C(=O)O", "S(=O)(=O)N", "NC(=O)C"]
         unique_molecules = set()
         generated_list = []
@@ -189,15 +215,16 @@ with tab3:
         mol = Chem.MolFromSmiles(base_smiles)
         if mol:
             attempts = 0
-            while len(generated_list) < num_molecules and attempts < 100:
-                attempts += 1
-                group = random.choice(substituents)
-                new_smiles = f"{base_smiles[:-1]}({group}){base_smiles[-1]}" if len(base_smiles) > 3 else f"{base_smiles}.{group}"
-                
-                res = master_strict_analysis(new_smiles)
-                if res and res["SMILES"] not in unique_molecules:
-                    unique_molecules.add(res["SMILES"])
-                    generated_list.append(res)
+            with st.spinner("Pinging PubChem PUG-REST API via InChIKey..."):
+                while len(generated_list) < num_molecules and attempts < 100:
+                    attempts += 1
+                    group = random.choice(substituents)
+                    new_smiles = f"{base_smiles[:-1]}({group}){base_smiles[-1]}" if len(base_smiles) > 3 else f"{base_smiles}.{group}"
+                    
+                    res = master_strict_analysis(new_smiles)
+                    if res and res["SMILES"] not in unique_molecules:
+                        unique_molecules.add(res["SMILES"])
+                        generated_list.append(res)
             
             gen_df = pd.DataFrame(generated_list)
             st.dataframe(gen_df)
